@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MITRE Security Diagnosis Tool</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/tailwindcss/2.2.19/tailwind.min.css">
+  <style>
+    /* Severity card styles */
+    .sev-critical { background:#fff1f1; border-left:4px solid #ef4444; }
+    .sev-high     { background:#fff7ed; border-left:4px solid #f97316; }
+    .sev-medium   { background:#fefce8; border-left:4px solid #eab308; }
+    .sev-low      { background:#f0fdf4; border-left:4px solid #22c55e; }
+    .sev-none     { background:#f9fafb; border-left:4px solid #9ca3af; }
+
+    /* Severity badge pills */
+    .badge-critical { background:#fecaca; color:#991b1b; }
+    .badge-high     { background:#fed7aa; color:#9a3412; }
+    .badge-medium   { background:#fef08a; color:#854d0e; }
+    .badge-low      { background:#bbf7d0; color:#166534; }
+    .badge-none     { background:#e5e7eb; color:#374151; }
+
+    /* ATT&CK technique pills */
+    .attack-pill {
+      display:inline-block; font-size:0.68rem; padding:2px 9px;
+      border-radius:9999px; background:#dbeafe; color:#1e40af;
+      margin:2px; cursor:pointer; text-decoration:none;
+      transition:background 0.15s;
+    }
+    .attack-pill:hover { background:#bfdbfe; }
+
+    /* CVE result card */
+    .cve-card { cursor:pointer; transition:box-shadow 0.15s; }
+    .cve-card:hover { box-shadow:0 4px 14px rgba(0,0,0,0.1); }
+    .cve-card.selected { outline:2px solid #3b82f6; outline-offset:1px; }
+
+    /* CVSS gauge text */
+    .gauge-score { font-size:15px; font-weight:700; font-family:monospace; }
+    .gauge-label { font-size:6px; fill:#9ca3af; }
+
+    /* Smooth spin animation for tiny spinner */
+    .spin-sm {
+      width:12px; height:12px; border:2px solid #93c5fd;
+      border-top-color:#1d4ed8; border-radius:50%;
+      display:inline-block; animation:spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform:rotate(360deg); } }
+  </style>
+</head>
+<body class="bg-gray-100 min-h-screen">
+
+<!-- ── Header ─────────────────────────────────────────────────────────────── -->
+<header class="bg-white shadow-sm sticky top-0 z-10">
+  <div class="container mx-auto px-4 py-3 flex justify-between items-center">
+    <div>
+      <h1 class="text-xl font-bold text-gray-800">🛡️ MITRE Security Diagnosis</h1>
+      <p class="text-xs text-gray-500">CVE · CWE · ATT&amp;CK — fully free, no API key required</p>
+    </div>
+    <a href="index.html"
+       class="px-4 py-2 bg-blue-600 text-white text-sm font-semibold rounded hover:bg-blue-700 focus:outline-none">
+      ← QR Scanner
+    </a>
+  </div>
+</header>
+
+<!-- ── Status bar ─────────────────────────────────────────────────────────── -->
+<div id="statusBar" class="hidden bg-blue-50 border-b border-blue-100">
+  <div class="container mx-auto px-4 py-1 flex items-center gap-2 text-xs text-blue-700">
+    <span class="spin-sm"></span>
+    <span id="statusText">Loading ATT&amp;CK index…</span>
+  </div>
+</div>
+
+<!-- ── Search bar ─────────────────────────────────────────────────────────── -->
+<div class="container mx-auto px-4 pt-4">
+  <div class="bg-white p-4 rounded-lg shadow-md">
+    <div class="flex flex-col sm:flex-row gap-2">
+      <input id="searchInput" type="text" autocomplete="off" spellcheck="false"
+             placeholder="e.g.  CVE-2021-44228  •  log4j  •  apache struts  •  79 (CWE)"
+             class="flex-1 px-4 py-2 border border-gray-300 rounded text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+      <select id="searchType"
+              class="px-3 py-2 border border-gray-300 rounded text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <option value="auto">Auto-detect</option>
+        <option value="cveId">CVE ID</option>
+        <option value="keyword">Keyword / Product</option>
+        <option value="cweId">CWE ID</option>
+      </select>
+      <button id="searchBtn"
+              class="px-6 py-2 bg-blue-600 text-white text-sm font-semibold rounded hover:bg-blue-700 focus:outline-none">
+        Search
+      </button>
+    </div>
+    <p class="text-xs text-gray-400 mt-2">
+      Sources: <span class="font-medium text-gray-500">NVD/NIST</span> (CVEs &amp; CVSS) ·
+               <span class="font-medium text-gray-500">MITRE CWE API</span> ·
+               <span class="font-medium text-gray-500">MITRE ATT&amp;CK TAXII 2.1</span>
+    </p>
+  </div>
+</div>
+
+<!-- ── Main layout ────────────────────────────────────────────────────────── -->
+<div class="container mx-auto px-4 pb-10">
+  <div class="flex flex-col md:flex-row gap-5 mt-4">
+
+    <!-- Left: results panel -->
+    <div class="md:w-3/5 flex flex-col gap-3">
+
+      <!-- Loading spinner -->
+      <div id="resultsLoading" class="hidden bg-white rounded-lg shadow-md p-10 flex justify-center">
+        <div class="animate-spin rounded-full h-10 w-10 border-b-2 border-blue-600"></div>
+      </div>
+
+      <!-- Error state -->
+      <div id="resultsError" class="hidden bg-white rounded-lg shadow-md p-6">
+        <p class="font-semibold text-red-600 mb-1" id="errTitle">Search failed</p>
+        <p class="text-sm text-gray-600 mb-3" id="errMsg"></p>
+        <button id="retryBtn"
+                class="px-4 py-2 bg-blue-600 text-white text-sm rounded hover:bg-blue-700 focus:outline-none">
+          Retry
+        </button>
+      </div>
+
+      <!-- Empty state -->
+      <div id="resultsEmpty" class="hidden bg-white rounded-lg shadow-md p-10 text-center text-gray-500">
+        <div class="text-4xl mb-3">🔍</div>
+        <p class="font-semibold mb-1">No results found</p>
+        <p class="text-sm">Try a broader keyword, a specific CVE ID (e.g. CVE-2023-44487), or a CWE number.</p>
+      </div>
+
+      <!-- CVE cards list -->
+      <div id="resultsList"></div>
+
+      <!-- Rate-limit queue notice -->
+      <div id="queueNotice" class="hidden bg-white rounded-lg shadow p-3 text-center text-xs text-gray-500">
+        ⏳ NVD rate limit — queued request runs in
+        <span id="queueCountdown" class="font-bold">—</span>s…
+      </div>
+
+      <!-- Pagination -->
+      <div id="paginationBar" class="hidden bg-white rounded-lg shadow-md p-3 flex justify-between items-center">
+        <button id="prevBtn" disabled
+                class="px-4 py-1 bg-gray-100 rounded hover:bg-gray-200 text-sm disabled:opacity-40 disabled:cursor-not-allowed">
+          ← Prev
+        </button>
+        <span id="pageInfo" class="text-xs text-gray-500"></span>
+        <button id="nextBtn"
+                class="px-4 py-1 bg-gray-100 rounded hover:bg-gray-200 text-sm disabled:opacity-40 disabled:cursor-not-allowed">
+          Next →
+        </button>
+      </div>
+    </div>
+
+    <!-- Right: detail panel -->
+    <div class="md:w-2/5 flex flex-col gap-4">
+
+      <!-- Placeholder -->
+      <div id="detailPlaceholder" class="bg-white rounded-lg shadow-md p-8 text-center text-gray-400">
+        <div class="text-5xl mb-4">🛡️</div>
+        <p class="font-semibold text-gray-600 mb-2">Select a CVE to view details</p>
+        <p class="text-sm">Search above, then click any result card to see the full vulnerability report — CVSS score, CWE weakness details, and relevant ATT&amp;CK techniques.</p>
+      </div>
+
+      <!-- Detail loading -->
+      <div id="detailLoading" class="hidden bg-white rounded-lg shadow-md p-8 flex justify-center">
+        <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
+      </div>
+
+      <!-- Detail content -->
+      <div id="detailContent" class="hidden flex flex-col gap-4">
+        <div id="dHeader"  class="bg-white rounded-lg shadow-md p-5"></div>
+        <div id="dCvss"   class="bg-white rounded-lg shadow-md p-5"></div>
+        <div id="dDesc"   class="bg-white rounded-lg shadow-md p-5"></div>
+        <div id="dAttack" class="hidden bg-white rounded-lg shadow-md p-5"></div>
+        <div id="dCwe"    class="hidden bg-white rounded-lg shadow-md p-5"></div>
+        <div id="dRefs"   class="hidden bg-white rounded-lg shadow-md p-5"></div>
+        <button id="copyBtn"
+                class="w-full px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm font-semibold rounded-lg shadow focus:outline-none">
+          📋 Copy Report to Clipboard
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ── JavaScript ─────────────────────────────────────────────────────────── -->
+<script>
+'use strict';
+
+// ─── Config ──────────────────────────────────────────────────────────────────
+const NVD_URL    = 'https://services.nvd.nist.gov/rest/json/cves/2.0';
+const CWE_URL    = 'https://cwe-api.mitre.org/api/v1/cwe/weakness/';
+const TAXII_URL  = 'https://attack-taxii.mitre.org/api/v21/collections/' +
+                   'x-mitre-collection--1f5f1533-f617-4ca8-9ab4-6a02367fa019/objects/';
+const PAGE_SIZE  = 15;
+const NVD_LIMIT  = 5;   // requests per window
+const NVD_WINDOW = 30000; // ms
+
+// ─── ATT&CK static fallback (~40 high-value techniques) ──────────────────────
+const ATTACK_STATIC = [
+  // Initial Access
+  {id:'T1190', name:'Exploit Public-Facing Application', tactic:'Initial Access',
+   kw:['exploit','remote code execution','rce','sql injection','sqli','deserialization',
+       'ssrf','path traversal','file inclusion','lfi','rfi','xml injection','xxe',
+       'template injection','unauthenticated','server-side']},
+  {id:'T1566', name:'Phishing', tactic:'Initial Access',
+   kw:['phishing','spearphishing','malicious email','malicious attachment','malicious link']},
+  {id:'T1133', name:'External Remote Services', tactic:'Initial Access',
+   kw:['vpn','rdp','remote desktop','citrix','ssh tunnel','external remote']},
+  {id:'T1189', name:'Drive-by Compromise', tactic:'Initial Access',
+   kw:['drive-by','browser exploit','watering hole','malvertising']},
+  {id:'T1195', name:'Supply Chain Compromise', tactic:'Initial Access',
+   kw:['supply chain','malicious package','npm','pypi','dependency','upstream']},
+  // Execution
+  {id:'T1059', name:'Command and Scripting Interpreter', tactic:'Execution',
+   kw:['command injection','shell injection','os command','arbitrary command',
+       'bash','powershell','cmd.exe','command execution','shell']},
+  {id:'T1059.007', name:'JavaScript (XSS)', tactic:'Execution',
+   kw:['cross-site scripting','xss','script injection','dom-based xss',
+       'stored xss','reflected xss','javascript injection','html injection']},
+  {id:'T1203', name:'Exploitation for Client Execution', tactic:'Execution',
+   kw:['buffer overflow','heap overflow','stack overflow','use-after-free',
+       'double free','null pointer dereference','memory corruption','out-of-bounds',
+       'type confusion','browser vulnerability','pdf','office document','client-side']},
+  {id:'T1106', name:'Native API', tactic:'Execution',
+   kw:['api abuse','winapi','system call','native api','syscall']},
+  // Persistence
+  {id:'T1505', name:'Server Software Component', tactic:'Persistence',
+   kw:['web shell','backdoor','malicious plugin','server module','persistent access','php shell']},
+  {id:'T1078', name:'Valid Accounts', tactic:'Persistence',
+   kw:['valid account','stolen credential','default credential','hardcoded credential',
+       'plaintext password','cleartext password','credential exposure','default password']},
+  // Privilege Escalation
+  {id:'T1068', name:'Exploitation for Privilege Escalation', tactic:'Privilege Escalation',
+   kw:['privilege escalation','local privilege','kernel exploit','root access',
+       'administrator','elevation of privilege','local exploit','gain elevated']},
+  {id:'T1548', name:'Abuse Elevation Control Mechanism', tactic:'Privilege Escalation',
+   kw:['sudo','setuid','setgid','uac bypass','elevation control','polkit']},
+  {id:'T1134', name:'Access Token Manipulation', tactic:'Privilege Escalation',
+   kw:['token impersonation','token manipulation','access token','impersonate','seimpersonateprivilege']},
+  {id:'T1611', name:'Escape to Host', tactic:'Privilege Escalation',
+   kw:['container escape','docker escape','kubernetes','namespace escape','cgroup','seccomp bypass']},
+  // Defense Evasion
+  {id:'T1055', name:'Process Injection', tactic:'Defense Evasion',
+   kw:['process injection','dll injection','shellcode injection','reflective dll','code injection']},
+  {id:'T1574', name:'Hijack Execution Flow', tactic:'Defense Evasion',
+   kw:['dll hijack','path hijack','library hijack','dll search order','dylib hijack','rpath']},
+  {id:'T1036', name:'Masquerading', tactic:'Defense Evasion',
+   kw:['masquerade','spoof filename','disguise','fake file name']},
+  // Credential Access
+  {id:'T1110', name:'Brute Force', tactic:'Credential Access',
+   kw:['brute force','password spray','credential stuffing','dictionary attack','weak password','lockout bypass']},
+  {id:'T1552', name:'Unsecured Credentials', tactic:'Credential Access',
+   kw:['hardcoded password','plaintext','cleartext','insecure storage','credential in config',
+       'default credentials','credential exposure','unencrypted']},
+  {id:'T1212', name:'Exploitation for Credential Access', tactic:'Credential Access',
+   kw:['authentication bypass','credential theft','token theft','session hijacking','cookie theft','csrf']},
+  {id:'T1557', name:'Adversary-in-the-Middle', tactic:'Credential Access',
+   kw:['man-in-the-middle','mitm','arp spoofing','ssl stripping','tls interception','eavesdrop']},
+  {id:'T1040', name:'Network Sniffing', tactic:'Credential Access',
+   kw:['network sniff','packet capture','intercept traffic','plaintext protocol']},
+  {id:'T1187', name:'Forced Authentication', tactic:'Credential Access',
+   kw:['ntlm relay','smb relay','forced authentication','responder','hash capture']},
+  // Discovery
+  {id:'T1082', name:'System Information Discovery', tactic:'Discovery',
+   kw:['information disclosure','version disclosure','server banner','error message disclosure',
+       'stack trace','debug information','path disclosure','internal ip']},
+  {id:'T1083', name:'File and Directory Discovery', tactic:'Discovery',
+   kw:['directory traversal','path traversal','arbitrary file read','directory listing',
+       'file disclosure','local file disclosure']},
+  {id:'T1046', name:'Network Service Discovery', tactic:'Discovery',
+   kw:['port scan','service enumeration','network scan','host discovery']},
+  // Lateral Movement
+  {id:'T1210', name:'Exploitation of Remote Services', tactic:'Lateral Movement',
+   kw:['lateral movement','remote service exploit','smb exploit','wmi exploit','remote exploit']},
+  // Collection
+  {id:'T1005', name:'Data from Local System', tactic:'Collection',
+   kw:['arbitrary file read','local file','sensitive file read','data exposure','file system access']},
+  {id:'T1213', name:'Data from Information Repositories', tactic:'Collection',
+   kw:['database exfil','sql dump','repository access','cloud storage read','data leak']},
+  // Impact
+  {id:'T1499', name:'Endpoint Denial of Service', tactic:'Impact',
+   kw:['denial of service','dos','ddos','crash','resource exhaustion','memory exhaustion',
+       'cpu exhaustion','infinite loop','amplification','flood']},
+  {id:'T1485', name:'Data Destruction', tactic:'Impact',
+   kw:['delete data','destroy data','wipe','ransomware','encrypt files','data destruction','overwrite']},
+  {id:'T1496', name:'Resource Hijacking', tactic:'Impact',
+   kw:['cryptomining','cryptojacking','resource abuse','unauthorized compute']},
+  // Reconnaissance
+  {id:'T1596', name:'Search Open Technical Databases', tactic:'Reconnaissance',
+   kw:['shodan','censys','banner grab','version fingerprint','public exposure','technical database']},
+];
+
+// ─── App state ────────────────────────────────────────────────────────────────
+const state = {
+  results:      [],
+  totalResults: 0,
+  currentPage:  0,
+  lastQuery:    null,
+  lastType:     null,
+  selectedCVE:  null,
+  attackIndex:  null,
+  attackSource: null,
+  // NVD rate-limit queue
+  queue:        [],
+  processing:   false,
+  windowStart:  0,
+  windowCount:  0,
+};
+
+// ─── Utilities ────────────────────────────────────────────────────────────────
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#039;');
+}
+
+function fmtDate(iso) {
+  if (!iso) return 'N/A';
+  return new Date(iso).toLocaleDateString('en-US', {year:'numeric', month:'short', day:'numeric'});
+}
+
+function getSeverity(score) {
+  if (score === null || score === undefined) return 'none';
+  if (score >= 9.0) return 'critical';
+  if (score >= 7.0) return 'high';
+  if (score >= 4.0) return 'medium';
+  if (score > 0)   return 'low';
+  return 'none';
+}
+
+function sevLabel(score) {
+  return {critical:'CRITICAL', high:'HIGH', medium:'MEDIUM', low:'LOW', none:'N/A'}[getSeverity(score)];
+}
+
+function autoType(q) {
+  if (/^CVE-\d{4}-\d+$/i.test(q.trim())) return 'cveId';
+  if (/^\d{1,5}$/.test(q.trim())) return 'cweId';
+  return 'keyword';
+}
+
+function cvssScore(cve) {
+  const m = cve.metrics || {};
+  for (const key of ['cvssMetricV31','cvssMetricV30','cvssMetricV2']) {
+    if (m[key]?.length) return m[key][0].cvssData.baseScore;
+  }
+  return null;
+}
+
+function cvssVersion(cve) {
+  const m = cve.metrics || {};
+  if (m.cvssMetricV31?.length) return 'CVSSv3.1';
+  if (m.cvssMetricV30?.length) return 'CVSSv3.0';
+  if (m.cvssMetricV2?.length)  return 'CVSSv2.0';
+  return null;
+}
+
+function cvssVector(cve) {
+  const m = cve.metrics || {};
+  for (const key of ['cvssMetricV31','cvssMetricV30','cvssMetricV2']) {
+    if (m[key]?.length) return m[key][0].cvssData.vectorString;
+  }
+  return null;
+}
+
+function extractCWEs(cve) {
+  const ids = [];
+  (cve.weaknesses || []).forEach(w =>
+    (w.description || []).forEach(d => {
+      const m = (d.value || '').match(/^CWE-(\d+)$/);
+      if (m && !ids.includes(m[1])) ids.push(m[1]);
+    })
+  );
+  return ids;
+}
+
+function extractDesc(cve) {
+  const descs = cve.descriptions || [];
+  return (descs.find(d => d.lang === 'en') || descs[0] || {value:''}).value;
+}
+
+// ─── Status bar ───────────────────────────────────────────────────────────────
+function showStatus(msg) {
+  document.getElementById('statusBar').classList.remove('hidden');
+  document.getElementById('statusText').textContent = msg;
+}
+function hideStatus() {
+  document.getElementById('statusBar').classList.add('hidden');
+}
+
+// ─── NVD API with rate-limit queue ───────────────────────────────────────────
+async function fetchNVD(params) {
+  const qs = new URLSearchParams(params).toString();
+  const cacheKey = 'nvd:' + qs;
+  const hit = sessionStorage.getItem(cacheKey);
+  if (hit) return JSON.parse(hit);
+
+  return new Promise((resolve, reject) => {
+    state.queue.push({qs, cacheKey, resolve, reject});
+    drainQueue();
+  });
+}
+
+async function drainQueue() {
+  if (state.processing || !state.queue.length) return;
+  state.processing = true;
+
+  const now = Date.now();
+  if (now - state.windowStart > NVD_WINDOW) {
+    state.windowStart = now;
+    state.windowCount = 0;
+  }
+
+  if (state.windowCount >= NVD_LIMIT) {
+    const wait = NVD_WINDOW - (Date.now() - state.windowStart) + 200;
+    let secs = Math.ceil(wait / 1000);
+    const notice = document.getElementById('queueNotice');
+    const cd     = document.getElementById('queueCountdown');
+    notice.classList.remove('hidden');
+    cd.textContent = secs;
+    const iv = setInterval(() => { cd.textContent = --secs; }, 1000);
+    await new Promise(r => setTimeout(r, wait));
+    clearInterval(iv);
+    notice.classList.add('hidden');
+    state.windowStart = Date.now();
+    state.windowCount = 0;
+  }
+
+  const item = state.queue.shift();
+  try {
+    const res = await fetch(`${NVD_URL}?${item.qs}`);
+    if (!res.ok) throw new Error(`NVD API error (HTTP ${res.status})`);
+    const data = await res.json();
+    sessionStorage.setItem(item.cacheKey, JSON.stringify(data));
+    state.windowCount++;
+    item.resolve(data);
+  } catch (err) {
+    item.reject(err);
+  }
+
+  state.processing = false;
+  setTimeout(drainQueue, 300);
+}
+
+// ─── CWE API ─────────────────────────────────────────────────────────────────
+async function fetchCWE(id) {
+  const key = 'cwe:' + id;
+  const hit = sessionStorage.getItem(key);
+  if (hit) return JSON.parse(hit);
+  try {
+    const res = await fetch(CWE_URL + id, {headers:{Accept:'application/json'}});
+    if (!res.ok) return null;
+    const data = await res.json();
+    sessionStorage.setItem(key, JSON.stringify(data));
+    return data;
+  } catch { return null; }
+}
+
+// ─── ATT&CK index (live TAXII → static fallback) ─────────────────────────────
+async function loadAttackIndex() {
+  showStatus('Loading MITRE ATT\u0026CK index…');
+
+  const cached = sessionStorage.getItem('attack:index');
+  if (cached) {
+    state.attackIndex  = JSON.parse(cached);
+    state.attackSource = 'cached';
+    hideStatus();
+    return;
+  }
+
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10000);
+    const res = await fetch(
+      TAXII_URL + '?match%5Btype%5D=attack-pattern&limit=500',
+      {signal: ctrl.signal, headers:{Accept:'application/taxii+json;version=2.1'}}
+    );
+    clearTimeout(timer);
+    if (!res.ok) throw new Error('TAXII HTTP ' + res.status);
+    const data = await res.json();
+    const objects = data.objects || [];
+    if (objects.length > 0) {
+      state.attackIndex = objects.map(o => {
+        const extId = (o.external_references || [])
+          .find(r => r.source_name === 'mitre-attack')?.external_id || '';
+        const tactic = (o.kill_chain_phases || [])
+          .find(p => p.kill_chain_name === 'mitre-attack')?.phase_name || '';
+        // Build keyword list from name + top words in description
+        const descWords = (o.description || '')
+          .toLowerCase().split(/[\s,;.()\[\]]+/)
+          .filter(w => w.length > 4).slice(0, 25);
+        return {
+          id:     extId,
+          name:   o.name || '',
+          tactic: tactic,
+          kw:     [o.name.toLowerCase(), ...descWords],
+        };
+      }).filter(t => t.id);
+      sessionStorage.setItem('attack:index', JSON.stringify(state.attackIndex));
+      state.attackSource = 'taxii';
+      hideStatus();
+      return;
+    }
+  } catch (_) {
+    // fall through
+  }
+
+  // Static fallback
+  state.attackIndex  = ATTACK_STATIC;
+  state.attackSource = 'static';
+  hideStatus();
+  showStatus('ATT\u0026CK: using static index (TAXII unreachable)');
+  setTimeout(hideStatus, 4000);
+}
+
+function matchAttack(text) {
+  if (!state.attackIndex || !text) return [];
+  const lower = text.toLowerCase();
+  const seen = new Set();
+  return state.attackIndex.filter(t => {
+    if (!t.id || seen.has(t.id)) return false;
+    if (t.kw.some(kw => lower.includes(kw))) {
+      seen.add(t.id);
+      return true;
+    }
+    return false;
+  }).slice(0, 7);
+}
+
+// ─── Search ───────────────────────────────────────────────────────────────────
+async function doSearch(pageOffset = 0) {
+  const q = document.getElementById('searchInput').value.trim();
+  if (!q) return;
+  let type = document.getElementById('searchType').value;
+  if (type === 'auto') type = autoType(q);
+
+  state.lastQuery   = q;
+  state.lastType    = type;
+  state.currentPage = pageOffset;
+
+  // Show loading
+  document.getElementById('resultsLoading').classList.remove('hidden');
+  document.getElementById('resultsError').classList.add('hidden');
+  document.getElementById('resultsEmpty').classList.add('hidden');
+  document.getElementById('resultsList').innerHTML = '';
+  document.getElementById('paginationBar').classList.add('hidden');
+
+  try {
+    const params = {resultsPerPage: PAGE_SIZE, startIndex: pageOffset * PAGE_SIZE};
+    if (type === 'cveId') {
+      params.cveId = q.toUpperCase().trim();
+    } else if (type === 'cweId') {
+      params.cweId = 'CWE-' + q.replace(/^CWE-/i, '').trim();
+    } else {
+      params.keywordSearch = q;
+    }
+
+    const data = await fetchNVD(params);
+    document.getElementById('resultsLoading').classList.add('hidden');
+    state.results      = (data.vulnerabilities || []).map(v => v.cve);
+    state.totalResults = data.totalResults || 0;
+    renderResults();
+  } catch (err) {
+    document.getElementById('resultsLoading').classList.add('hidden');
+    document.getElementById('resultsError').classList.remove('hidden');
+    document.getElementById('errTitle').textContent = 'Search failed';
+    document.getElementById('errMsg').textContent   = err.message || 'Could not reach NVD API. Check your connection and try again.';
+  }
+}
+
+// ─── Render result cards ──────────────────────────────────────────────────────
+function renderResults() {
+  if (!state.results.length) {
+    document.getElementById('resultsEmpty').classList.remove('hidden');
+    return;
+  }
+  const list = document.getElementById('resultsList');
+  list.innerHTML = '';
+
+  state.results.forEach(cve => {
+    const score  = cvssScore(cve);
+    const sev    = getSeverity(score);
+    const desc   = extractDesc(cve);
+    const short  = desc.length > 145 ? desc.slice(0,145) + '…' : desc;
+
+    const card = document.createElement('div');
+    card.className = `cve-card bg-white rounded-lg shadow p-4 sev-${sev}`;
+    card.dataset.id = cve.id;
+    card.innerHTML = `
+      <div class="flex justify-between items-start gap-2 mb-1">
+        <span class="font-mono font-bold text-sm text-blue-700 flex-1">${esc(cve.id)}</span>
+        <span class="badge-${sev} text-xs font-bold px-2 py-0.5 rounded whitespace-nowrap">
+          ${score !== null ? score.toFixed(1) + ' ' : ''}${sevLabel(score)}
+        </span>
+      </div>
+      <p class="text-gray-500 text-xs leading-relaxed mb-2">${esc(short)}</p>
+      <div class="text-xs text-gray-400">Published: ${fmtDate(cve.published)}</div>
+    `;
+    card.addEventListener('click', () => {
+      document.querySelectorAll('.cve-card.selected').forEach(c => c.classList.remove('selected'));
+      card.classList.add('selected');
+      showDetail(cve);
+    });
+    list.appendChild(card);
+  });
+
+  renderPagination();
+}
+
+function renderPagination() {
+  const totalPages = Math.ceil(state.totalResults / PAGE_SIZE);
+  const bar = document.getElementById('paginationBar');
+  if (totalPages <= 1) { bar.classList.add('hidden'); return; }
+  bar.classList.remove('hidden');
+  document.getElementById('pageInfo').textContent =
+    `Page ${state.currentPage + 1} of ${totalPages} (${state.totalResults.toLocaleString()} results)`;
+  document.getElementById('prevBtn').disabled = state.currentPage === 0;
+  document.getElementById('nextBtn').disabled = state.currentPage >= totalPages - 1;
+}
+
+// ─── Detail view ─────────────────────────────────────────────────────────────
+async function showDetail(cve) {
+  state.selectedCVE = cve;
+  document.getElementById('detailPlaceholder').classList.add('hidden');
+  document.getElementById('detailContent').classList.add('hidden');
+  document.getElementById('detailLoading').classList.remove('hidden');
+
+  const score   = cvssScore(cve);
+  const sev     = getSeverity(score);
+  const desc    = extractDesc(cve);
+  const cwes    = extractCWEs(cve);
+  const ver     = cvssVersion(cve);
+  const vec     = cvssVector(cve);
+  const refs    = (cve.references || []).slice(0, 8);
+  const attacks = matchAttack(desc);
+
+  // Header
+  document.getElementById('dHeader').innerHTML = `
+    <div class="flex justify-between items-start gap-2">
+      <div class="flex-1 min-w-0">
+        <div class="font-mono font-bold text-lg text-blue-700 break-all">${esc(cve.id)}</div>
+        <div class="text-xs text-gray-400 mt-1">
+          Published: ${fmtDate(cve.published)} · Modified: ${fmtDate(cve.lastModified)}
+        </div>
+      </div>
+      <span class="badge-${sev} text-xs font-bold px-3 py-1 rounded-full whitespace-nowrap">
+        ${sevLabel(score)}
+      </span>
+    </div>
+    ${cve.vulnStatus ? `<div class="text-xs text-gray-500 mt-2">Status: <span class="font-medium">${esc(cve.vulnStatus)}</span></div>` : ''}
+  `;
+
+  // CVSS gauge
+  document.getElementById('dCvss').innerHTML = buildCvssGauge(score, sev, ver, vec);
+
+  // Description
+  document.getElementById('dDesc').innerHTML = `
+    <h3 class="text-sm font-semibold text-gray-700 mb-2">Description</h3>
+    <p class="text-sm text-gray-600 leading-relaxed">${esc(desc)}</p>
+  `;
+
+  // ATT&CK (instant — client-side)
+  const dAttack = document.getElementById('dAttack');
+  if (attacks.length) {
+    dAttack.classList.remove('hidden');
+    dAttack.innerHTML = `
+      <h3 class="text-sm font-semibold text-gray-700 mb-2">
+        MITRE ATT&amp;CK Techniques
+        <span class="text-xs font-normal text-gray-400 ml-1">(${state.attackSource === 'taxii' ? 'live TAXII' : 'static index'})</span>
+      </h3>
+      <div>
+        ${attacks.map(t => `
+          <a href="https://attack.mitre.org/techniques/${esc(t.id.replace('.','/'))}/"
+             target="_blank" rel="noopener" class="attack-pill" title="${esc(t.tactic)}">
+            ${esc(t.id)}: ${esc(t.name)}
+          </a>`).join('')}
+      </div>
+    `;
+  } else {
+    dAttack.classList.add('hidden');
+  }
+
+  // Reveal detail
+  document.getElementById('detailLoading').classList.add('hidden');
+  document.getElementById('detailContent').classList.remove('hidden');
+
+  // CWE (async — non-blocking)
+  const dCwe = document.getElementById('dCwe');
+  if (cwes.length) {
+    dCwe.classList.remove('hidden');
+    dCwe.innerHTML = `
+      <h3 class="text-sm font-semibold text-gray-700 mb-2">CWE Weaknesses</h3>
+      ${cwes.map(id => `
+        <div id="cwe-${id}" class="mb-2 p-2 bg-gray-50 rounded text-xs">
+          <span class="font-mono font-bold text-indigo-700">CWE-${id}</span>
+          <span class="text-gray-400 ml-1">Loading…</span>
+        </div>`).join('')}
+    `;
+    cwes.forEach(id => fetchAndRenderCWE(id));
+  } else {
+    dCwe.classList.add('hidden');
+  }
+
+  // References
+  const dRefs = document.getElementById('dRefs');
+  if (refs.length) {
+    dRefs.classList.remove('hidden');
+    dRefs.innerHTML = `
+      <h3 class="text-sm font-semibold text-gray-700 mb-2">References</h3>
+      <ul class="space-y-1">
+        ${refs.map(r => {
+          const tags = (r.tags || []).slice(0,2).map(t =>
+            `<span class="text-xs bg-gray-100 text-gray-500 px-1 rounded">${esc(t)}</span>`
+          ).join(' ');
+          return `<li class="text-xs">
+            <a href="${esc(r.url)}" target="_blank" rel="noopener"
+               class="text-indigo-600 hover:underline break-all">${esc(r.url)}</a>
+            ${tags ? `<span class="ml-1">${tags}</span>` : ''}
+          </li>`;
+        }).join('')}
+      </ul>
+    `;
+  } else {
+    dRefs.classList.add('hidden');
+  }
+}
+
+async function fetchAndRenderCWE(id) {
+  const el = document.getElementById('cwe-' + id);
+  if (!el) return;
+  const data = await fetchCWE(id);
+  const w = (data?.Weaknesses || data?.weaknesses || [])[0];
+  if (w) {
+    const name  = w.Name  || w.name  || '';
+    const wdesc = w.Description || w.description || w.Extended_Description || '';
+    const short = String(wdesc).slice(0, 220);
+    el.innerHTML = `
+      <div class="font-mono font-bold text-indigo-700 text-xs">CWE-${id}: ${esc(name)}</div>
+      ${short ? `<p class="text-gray-500 mt-1 leading-relaxed">${esc(short)}${wdesc.length > 220 ? '…' : ''}</p>` : ''}
+      <a href="https://cwe.mitre.org/data/definitions/${id}.html"
+         target="_blank" rel="noopener"
+         class="text-indigo-500 hover:underline mt-1 inline-block">View on MITRE CWE →</a>
+    `;
+  } else {
+    el.innerHTML = `
+      <span class="font-mono font-bold text-indigo-700 text-xs">CWE-${id}</span>
+      <a href="https://cwe.mitre.org/data/definitions/${id}.html"
+         target="_blank" rel="noopener"
+         class="text-xs text-indigo-500 hover:underline ml-2">View on MITRE CWE →</a>
+    `;
+  }
+}
+
+// ─── CVSS gauge (SVG semicircle arc) ─────────────────────────────────────────
+function buildCvssGauge(score, sev, ver, vec) {
+  const colors = {
+    critical:'#ef4444', high:'#f97316',
+    medium:'#eab308',   low:'#22c55e', none:'#9ca3af'
+  };
+  const color = colors[sev] || '#9ca3af';
+  const cx = 50, cy = 52, r = 38;
+
+  const bgPath = `M ${cx-r} ${cy} A ${r} ${r} 0 1 0 ${cx+r} ${cy}`;
+
+  let arcPath = '';
+  const f = score !== null ? Math.min(score / 10, 1) : 0;
+  if (f > 0) {
+    if (f >= 0.9999) {
+      arcPath = `M ${cx-r} ${cy} A ${r} ${r} 0 1 0 ${cx+r} ${cy}`;
+    } else {
+      const angle = Math.PI - f * Math.PI;
+      const ex = cx + r * Math.cos(angle);
+      const ey = cy - r * Math.sin(angle);
+      const large = f > 0.5 ? 1 : 0;
+      arcPath = `M ${cx-r} ${cy} A ${r} ${r} 0 ${large} 0 ${ex.toFixed(2)} ${ey.toFixed(2)}`;
+    }
+  }
+
+  return `
+    <h3 class="text-sm font-semibold text-gray-700 mb-3">CVSS Score</h3>
+    <div class="flex items-center gap-4">
+      <svg viewBox="0 5 100 52" width="130" height="68" aria-label="CVSS score gauge">
+        <path d="${bgPath}" fill="none" stroke="#e5e7eb" stroke-width="9" stroke-linecap="round"/>
+        ${arcPath ? `<path d="${arcPath}" fill="none" stroke="${color}" stroke-width="9" stroke-linecap="round"/>` : ''}
+        <text x="${cx}" y="${cy-4}" text-anchor="middle" class="gauge-score"
+              font-size="14" font-weight="700" fill="${color}" font-family="monospace">
+          ${score !== null ? score.toFixed(1) : 'N/A'}
+        </text>
+        <text x="${cx}" y="${cy+4}" text-anchor="middle" font-size="6" fill="#9ca3af">
+          / 10.0
+        </text>
+      </svg>
+      <div>
+        <div class="text-3xl font-bold" style="color:${color}">
+          ${score !== null ? score.toFixed(1) : 'N/A'}
+        </div>
+        <div class="text-sm font-semibold text-gray-600">${sevLabel(score)}</div>
+        ${ver ? `<div class="text-xs text-gray-400 mt-1">${esc(ver)}</div>` : ''}
+        ${vec ? `<div class="text-xs text-gray-400 font-mono break-all mt-0.5">${esc(vec)}</div>` : ''}
+      </div>
+    </div>
+  `;
+}
+
+// ─── Copy report ─────────────────────────────────────────────────────────────
+async function copyReport() {
+  const cve = state.selectedCVE;
+  if (!cve) return;
+
+  const score   = cvssScore(cve);
+  const desc    = extractDesc(cve);
+  const cwes    = extractCWEs(cve);
+  const refs    = (cve.references || []).slice(0,5).map(r => `- ${r.url}`).join('\n');
+  const attacks = matchAttack(desc);
+
+  const lines = [
+    `# Security Report: ${cve.id}`,
+    ``,
+    `**Severity:** ${sevLabel(score)} (CVSS ${score !== null ? score.toFixed(1) : 'N/A'})`,
+    `**Published:** ${fmtDate(cve.published)}`,
+    `**Modified:** ${fmtDate(cve.lastModified)}`,
+    `**Status:** ${cve.vulnStatus || 'Unknown'}`,
+    ``,
+    `## Description`,
+    desc,
+  ];
+  if (cwes.length) {
+    lines.push(``, `## CWE Weaknesses`);
+    cwes.forEach(id => lines.push(`- CWE-${id}: https://cwe.mitre.org/data/definitions/${id}.html`));
+  }
+  if (attacks.length) {
+    lines.push(``, `## MITRE ATT&CK Techniques`);
+    attacks.forEach(t => lines.push(`- ${t.id}: ${t.name} [${t.tactic}]`));
+  }
+  if (refs) {
+    lines.push(``, `## References`, refs);
+  }
+  lines.push(``, `---`, `Generated by MITRE Security Diagnosis Tool`);
+
+  try {
+    await navigator.clipboard.writeText(lines.join('\n'));
+    const btn = document.getElementById('copyBtn');
+    btn.textContent = '✅ Copied to clipboard!';
+    setTimeout(() => { btn.textContent = '📋 Copy Report to Clipboard'; }, 2500);
+  } catch {
+    alert('Could not access clipboard. Please copy manually.');
+  }
+}
+
+// ─── Event listeners ─────────────────────────────────────────────────────────
+document.getElementById('searchBtn').addEventListener('click', () => doSearch(0));
+document.getElementById('searchInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') doSearch(0);
+});
+document.getElementById('copyBtn').addEventListener('click', copyReport);
+document.getElementById('retryBtn').addEventListener('click', () => {
+  if (state.lastQuery) doSearch(state.currentPage);
+});
+document.getElementById('prevBtn').addEventListener('click', () => {
+  if (state.currentPage > 0) doSearch(state.currentPage - 1);
+});
+document.getElementById('nextBtn').addEventListener('click', () => {
+  const total = Math.ceil(state.totalResults / PAGE_SIZE);
+  if (state.currentPage < total - 1) doSearch(state.currentPage + 1);
+});
+
+// ─── Init ─────────────────────────────────────────────────────────────────────
+loadAttackIndex();
+</script>
+</body>
+</html>
